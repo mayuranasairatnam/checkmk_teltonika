@@ -1,0 +1,102 @@
+---
+name: Test and release Teltonika MKPs
+
+"on":
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md', '**/docs/**']
+  pull_request:
+    paths-ignore: ['**/*.md', '**/docs/**']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install lint dependencies
+        run: python3 -m pip install ruff==0.17.4 yamllint==1.38.0
+      - name: Lint Python
+        run: >-
+          python3 -m ruff check --isolated --target-version py311
+          --select E4,E7,E9,F
+          --config
+          'extend-include = ["plugins/sms_teltonika", "**/libexec/agent_*"]' .
+      - name: Lint YAML
+        run: >-
+          yamllint -d
+          '{extends: default,
+          ignore: [".git/", ".venv/", ".ansible/", "dist/"]}' .
+      - name: Run offline tests
+        run: python3 -B -m unittest discover -s tests -v
+      - name: Validate README and builder versions
+        id: version
+        run: |
+          version=$(python3 -B .github/scripts/release_version.py)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build both MKPs
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          python3 -B build_mkp.py
+          test -s "checkmk_teltonika-$VERSION.mkp"
+          test -s "notification_teltonika-$VERSION.mkp"
+      - name: Upload validated MKPs
+        uses: actions/upload-artifact@v4
+        with:
+          name: teltonika-mkps
+          path: |
+            checkmk_teltonika-${{ steps.version.outputs.version }}.mkp
+            notification_teltonika-${{ steps.version.outputs.version }}.mkp
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: mkp-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: teltonika-mkps
+      - name: Publish Git tag and release with both MKPs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.test.outputs.version }}
+        shell: bash
+        run: |
+          tag="v$VERSION"
+          packages=(
+            "checkmk_teltonika-$VERSION.mkp"
+            "notification_teltonika-$VERSION.mkp"
+          )
+          for package in "${packages[@]}"; do
+            test -s "$package"
+          done
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            target=$(git rev-parse "refs/tags/$tag^{commit}")
+            if [[ "$target" != "$GITHUB_SHA" ]]; then
+              echo "::error::$tag belongs to another commit ($target)"
+              exit 1
+            fi
+          fi
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "${packages[@]}" --clobber
+          else
+            gh release create "$tag" "${packages[@]}" \
+              --target "$GITHUB_SHA" --title "$tag" --generate-notes
+          fi

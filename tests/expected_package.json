@@ -1,0 +1,37 @@
+[
+  {
+    "name": "checkmk_teltonika",
+    "title": "Teltonika RutOS Monitoring",
+    "files": {
+      "cmk_addons_plugins": [
+        "checkmk_teltonika/LICENSE",
+        "checkmk_teltonika/agent_based/teltonika.py",
+        "checkmk_teltonika/graphing/teltonika.py",
+        "checkmk_teltonika/libexec/agent_teltonika",
+        "checkmk_teltonika/rulesets/check_parameters.py",
+        "checkmk_teltonika/rulesets/special_agent.py",
+        "checkmk_teltonika/server_side_calls/teltonika.py"
+      ]
+    },
+    "executables": [
+      "checkmk_teltonika/libexec/agent_teltonika"
+    ]
+  },
+  {
+    "name": "notification_teltonika",
+    "title": "Teltonika SMS Notifications",
+    "files": {
+      "cmk_addons_plugins": [
+        "notification_teltonika/LICENSE",
+        "notification_teltonika/rulesets/notifications.py"
+      ],
+      "notifications": [
+        "sms_teltonika_common.py",
+        "sms_teltonika"
+      ]
+    },
+    "executables": [
+      "sms_teltonika"
+    ]
+  }
+]

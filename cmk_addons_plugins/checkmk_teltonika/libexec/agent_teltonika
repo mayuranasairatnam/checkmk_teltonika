@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+"""
+Collect monitoring data from the Teltonika RutOS HTTPS API.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import json
+import math
+from pathlib import Path
+import re
+import ssl
+import sys
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+
+class APIError(Exception):
+    """
+    Report sanitized API failures and distinguish unsupported resources.
+    """
+
+    def __init__(self, message, *, unsupported=False):
+        """
+        Store a safe error message and whether the endpoint is unsupported.
+
+        Input:
+            message: Diagnostic without credentials or raw API response data.
+            unsupported: Whether another endpoint may be tried.
+
+        Output:
+            None. Initializes the exception.
+
+        """
+        super().__init__(message)
+        self.unsupported = unsupported
+
+
+class NoRedirect(HTTPRedirectHandler):
+    """
+    Prevent forwarding credentials or session tokens to another URL.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """
+        Decline HTTP redirects.
+
+        Input:
+            req: Original request.
+            fp: Response stream.
+            code: HTTP status code.
+            msg: HTTP status message.
+            headers: Response headers.
+            newurl: Proposed redirect URL.
+
+        Output:
+            None. The redirect is rejected.
+
+        """
+        return None
+
+
+class Client:
+    """
+    Authenticated RutOS HTTPS client.
+    """
+
+    def __init__(self, address, port, timeout, verify_tls):
+        """
+        Initialize an HTTPS client for one device.
+
+        Input:
+            address: Device hostname or IP address.
+            port: HTTPS port.
+            timeout: Maximum request duration in seconds.
+            verify_tls: Whether to verify the device certificate.
+
+        Output:
+            None. Initializes the transport.
+
+        """
+        if not address or any(char in address for char in '/@?#\r\n ') or not 1 <= port <= 65535:
+            raise APIError('Invalid RutOS address or port')
+        host = f'[{address}]' if ':' in address and not address.startswith('[') else address
+        self.base = f'https://{host}:{port}/api'
+        self.timeout = timeout
+        context = ssl.create_default_context()
+        if not verify_tls:
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        self.opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=context))
+        self.token = None
+
+    def request(self, method, path, payload=None):
+        """
+        Send a request and validate the RutOS response envelope.
+
+        Input:
+            method: HTTP method.
+            path: API resource path relative to /api.
+            payload: JSON request body, if required.
+
+        Output:
+            Response data or a sanitized APIError.
+
+        """
+        headers = {'Accept': 'application/json', 'Content-Type': 'application/json'}
+        if self.token:
+            headers['Authorization'] = 'Bearer ' + self.token
+        data = json.dumps(payload).encode() if payload is not None else None
+        request = Request(self.base + path, data=data, headers=headers, method=method)
+        try:
+            with self.opener.open(request, timeout=self.timeout) as response:
+                raw = response.read(4 * 1024 * 1024 + 1)
+            if len(raw) > 4 * 1024 * 1024:
+                raise APIError(f'{path}: API response too large')
+            envelope = json.loads(raw)
+        except HTTPError as exc:
+            raise APIError(f'{path}: HTTP {exc.code}', unsupported=exc.code == 404) from None
+        except (URLError, OSError, ValueError):
+            raise APIError(f'{path}: HTTPS connection failed or invalid JSON') from None
+        if not isinstance(envelope, dict):
+            raise APIError(f'{path}: invalid API response')
+        if envelope.get('success') is not True:
+            errors = envelope.get('errors')
+            codes = {error.get('code') for error in errors if isinstance(error, dict)
+                     and isinstance(error.get('code'), int)} if isinstance(errors, list) else set()
+            raise APIError(f'{path}: API request rejected', unsupported=bool(codes) and codes <= {100, 122})
+        return envelope.get('data')
+
+    def login(self, user, password):
+        """
+        Authenticate and retain the session token for this collection.
+
+        Input:
+            user: RutOS monitoring account.
+            password: Password from the Checkmk password store.
+
+        Output:
+            None. Stores the session token or raises APIError.
+
+        """
+        data = self.request('POST', '/login', {'username': user, 'password': password})
+        token = data.get('token') if isinstance(data, dict) else None
+        if not isinstance(token, str) or not token or not token.isascii() or any(char.isspace() for char in token):
+            raise APIError('Login: session token unavailable')
+        self.token = token
+
+    def logout(self):
+        """
+        Release the API session when collection is finished.
+
+        Input:
+            None.
+
+        Output:
+            None. Clears the local session token even if logout fails.
+
+        """
+        if self.token:
+            try:
+                self.request('POST', '/logout')
+            finally:
+                self.token = None
+
+
+def select_fields(data, fields):
+    """
+    Retain only requested scalar fields from an API object.
+
+    Input:
+        data: Raw API object.
+        fields: Names of permitted monitoring fields.
+
+    Output:
+        A dictionary containing only scalar monitoring values.
+
+    """
+    if not isinstance(data, dict):
+        return {}
+    return {key: data[key] for key in fields if key in data and type(data[key]) in (str, int, float, bool)
+            and (not isinstance(data[key], float) or math.isfinite(data[key]))}
+
+
+def fetch(client, paths):
+    """
+    Read the first supported API resource from a list of equivalent paths.
+
+    Input:
+        client: Authenticated RutOS API client.
+        paths: Candidate resource paths for different firmware versions.
+
+    Output:
+        API data, or raises the last error if no path is available.
+
+    """
+    for index, path in enumerate(paths):
+        try:
+            return client.request('GET', path)
+        except APIError as exc:
+            if not exc.unsupported or index == len(paths) - 1:
+                raise
+
+
+def sms_count(value):
+    """
+    Parse a nonnegative integer SMS counter.
+
+    Input:
+        value: Numeric value or decimal integer string reported by RutOS.
+
+    Output:
+        Valid count or None for unavailable or invalid values.
+
+    """
+    if type(value) is int and value >= 0:
+        return value
+    if isinstance(value, str) and re.fullmatch(r'[0-9]+', value.strip()):
+        return int(value)
+    return None
+
+
+def sms_storage(data):
+    """
+    Summarize SMS storage capacity reported for the available modems.
+
+    Input:
+        data: SMS storage status response from RutOS.
+
+    Output:
+        Aggregate occupied and free message slots or None when capacity is unavailable.
+
+    """
+    records = [data] if isinstance(data, dict) else data
+    if not isinstance(records, list) or not records:
+        return None
+    used_total = free_total = 0
+    for record in records:
+        if not isinstance(record, dict):
+            return None
+        used = sms_count(record.get('used'))
+        total = sms_count(record.get('total'))
+        free = sms_count(record.get('free', record.get('available')))
+        if used is None:
+            return None
+        if total is not None:
+            if total < used or (free is not None and free != total - used):
+                return None
+            free = total - used
+        if free is None:
+            return None
+        used_total += used
+        free_total += free
+    return {'used': used_total, 'free': free_total}
+
+
+def sms_event_time(value):
+    """
+    Normalize a timestamp without exporting arbitrary event text.
+
+    Input:
+        value: Event timestamp in Unix seconds or ISO date/time format.
+
+    Output:
+        ISO date/time string, or None when the timestamp is unavailable or invalid.
+
+    """
+    try:
+        seconds = sms_count(value)
+        if seconds is not None:
+            return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+        if isinstance(value, str):
+            stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+            if stamp.tzinfo is not None:
+                stamp = stamp.astimezone(timezone.utc)
+            return stamp.isoformat()
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def sms_delivery(data):
+    """
+    Count explicit SMS send outcomes in the returned event log snapshot.
+
+    Input:
+        data: RutOS event log records, optionally grouped by log category.
+
+    Output:
+        Counts of recognized successful and failed sends and the latest successful
+        timestamp, or None for an unsupported log response format.
+
+    """
+    if isinstance(data, dict):
+        groups = [value for value in data.values() if isinstance(value, list)]
+        if not groups:
+            return None
+        data = [event for group in groups for event in group]
+    if not isinstance(data, list):
+        return None
+    sent = failed = 0
+    last_success = None
+    for event in data:
+        if not isinstance(event, dict):
+            return None
+        message = event.get('event') or event.get('message') or event.get('text')
+        if not isinstance(message, str):
+            return None
+        message = message.strip().lower()
+        event_type = str(event.get('type', event.get('event_type', ''))).strip().lower()
+        if re.match(r'^(?:failed to send sms|sms(?: message)? (?:send(?:ing)? failed|failed to send|was not sent))\b', message):
+            failed += 1
+        elif re.match(r'^(?:sms(?: message)? (?:was )?(?:successfully )?sent|(?:successfully )?sent sms)\b', message) or (
+                event_type == 'sms' and re.match(r'^sent to\b', message)):
+            sent += 1
+            stamp = sms_event_time(event.get('timestamp', event.get('date', event.get('time'))))
+            if stamp and (last_success is None or stamp > last_success):
+                last_success = stamp
+    return {'sent': sent, 'failed': failed, 'last_success': last_success}
+
+
+def sms_system_log(data):
+    """
+    Extract SMS send outcomes from the RutOS system log.
+
+    Input:
+        data: System log response containing syslog text or a list of log lines.
+
+    Output:
+        Counts and latest success timestamp, or None if the log format is unsupported.
+
+    """
+    if isinstance(data, dict):
+        data = data.get('log', data.get('logs', data.get('system')))
+    if isinstance(data, str):
+        lines = data.splitlines()
+    elif isinstance(data, list) and all(isinstance(line, str) for line in data):
+        lines = data
+    else:
+        return None
+    events = []
+    recognized = not lines
+    for line in lines:
+        match = re.match(
+            r'^\s*(?:\d+\s+)?(?P<stamp>[A-Z][a-z]{2} [A-Z][a-z]{2}\s+\d{1,2} '
+            r'\d{2}:\d{2}:\d{2} \d{4})\s+\S+\s+(?P<source>[^:]+):\s*(?P<message>.*)$',
+            line,
+        )
+        if not match:
+            continue
+        recognized = True
+        source = match['source'].rsplit('/', 1)[-1].split('[', 1)[0]
+        if source not in ('sms_utils', 'gsmctl'):
+            continue
+        message = re.sub(r'^\[[^]]+\]\s*', '', match['message'])
+        try:
+            stamp = datetime.strptime(match['stamp'], '%a %b %d %H:%M:%S %Y').isoformat()
+        except ValueError:
+            stamp = None
+        events.append({'event': message, 'type': 'SMS', 'date': stamp})
+    return sms_delivery(events) if recognized else None
+
+
+def collect_sms(client, section):
+    """
+    Collect SMS list size, storage and send outcomes through read-only API requests.
+
+    Input:
+        client: Authenticated RutOS monitoring client.
+        section: Monitoring section receiving numeric SMS data and sanitized errors.
+
+    Output:
+        None. Adds supported SMS measurements without exporting SMS text,
+        recipient numbers or raw log entries.
+
+    """
+    sms = {}
+    for path, key in (('/messages/status', 'stored'), ('/messages/storage/status', 'storage'),
+                      ('/troubleshoot/system/status', 'delivery')):
+        try:
+            data = client.request('GET', path)
+            if key == 'stored':
+                result = len(data) if isinstance(data, list) and all(isinstance(row, dict) for row in data) else None
+            elif key == 'storage':
+                result = sms_storage(data)
+            else:
+                result = sms_system_log(data)
+                if result is not None:
+                    result['source'] = 'system log'
+            if result is not None:
+                sms[key] = result
+        except APIError as exc:
+            if not exc.unsupported:
+                section['errors'].append(str(exc))
+    delivery = sms.get('delivery')
+    if delivery is None or not (delivery['sent'] or delivery['failed']):
+        try:
+            result = sms_delivery(client.request('GET', '/events_log/config'))
+            if result is not None and (delivery is None or result['sent'] or result['failed']):
+                result['source'] = 'event log'
+                sms['delivery'] = result
+        except APIError as exc:
+            if not exc.unsupported:
+                section['errors'].append(str(exc))
+    if sms:
+        section['sms'] = sms
+
+
+def collect(client, user, password):
+    """
+    Collect device identity, memory, interfaces, modems and SMS statistics using one API session.
+
+    Input:
+        client: RutOS monitoring client.
+        user: Monitoring account name.
+        password: Account password.
+
+    Output:
+        Monitoring section with allowlisted fields, including reported modem IP addresses, and independent error diagnostics.
+
+    """
+    section = {'errors': []}
+    counters = ('rx_bytes', 'tx_bytes', 'rx_packets', 'tx_packets', 'rx_errors', 'tx_errors',
+                'rx_dropped', 'tx_dropped')
+    try:
+        client.login(user, password)
+    except APIError as exc:
+        section['errors'].append(str(exc))
+        return section
+    try:
+        try:
+            device = fetch(client, ('/system/device/status', '/v1/system/device/status'))
+            if not isinstance(device, dict):
+                raise APIError('Invalid system information')
+            identity = select_fields(device.get('static', device), ('device_name', 'model', 'hostname', 'fw_version'))
+            identity.update(select_fields(device.get('mnfinfo'), ('serial',)))
+            board = device.get('board')
+            hardware = board.get('hwinfo') if isinstance(board, dict) else None
+            identity.update(select_fields(hardware, ('mobile',)))
+            if not identity:
+                raise APIError('System information unavailable')
+            section['system'] = identity
+        except APIError as exc:
+            section['errors'].append(str(exc))
+        try:
+            usage = fetch(client, ('/system/device/usage/status', '/v1/system/device/usage/status'))
+            if isinstance(usage, dict):
+                memory = select_fields(usage.get('memory'), (
+                    'ram_percentage', 'ram_used', 'ram_total', 'ram_buffered',
+                    'flash_percentage', 'flash_used', 'flash_total',
+                ))
+                if memory:
+                    section['memory'] = memory
+        except APIError as exc:
+            if not exc.unsupported:
+                section['errors'].append(str(exc))
+        try:
+            interfaces = fetch(client, ('/interfaces/basic/status', '/interfaces/status', '/v1/interfaces/status'))
+            if not isinstance(interfaces, list) or any(not isinstance(interface, dict) for interface in interfaces):
+                raise APIError('Invalid interface information')
+            fields = ('interface', 'name', 'ifname', 'up', 'status', 'proto', 'device', 'l3_device', 'uptime', 'speed', 'duplex', 'mtu')
+            section['interfaces'] = []
+            for interface in interfaces:
+                entry = select_fields(interface, fields + counters)
+                entry.update(select_fields(interface.get('statistics'), counters))
+                section['interfaces'].append(entry)
+            try:
+                details = client.request('GET', '/interfaces/status')
+            except APIError as exc:
+                if not exc.unsupported:
+                    section['errors'].append(str(exc))
+                details = []
+            if isinstance(details, list):
+                for entry in section['interfaces']:
+                    for detail in details:
+                        if not isinstance(detail, dict):
+                            continue
+                        logical_name = entry.get('interface') or entry.get('name')
+                        device_name = entry.get('device') or entry.get('ifname') or entry.get('l3_device')
+                        detail_name = detail.get('interface') or detail.get('name')
+                        detail_device = detail.get('ifname') or detail.get('device')
+                        if ((logical_name and logical_name in (detail_name, detail_device))
+                                or (device_name and device_name == detail_device)):
+                            entry.update(select_fields(detail, counters + ('speed', 'duplex', 'mtu')))
+                            entry.update(select_fields(detail.get('statistics'), counters))
+                            break
+        except APIError as exc:
+            section['errors'].append(str(exc))
+        try:
+            ports = client.request('GET', '/ports_settings/status')
+            if isinstance(ports, list):
+                section['ports'] = []
+                for port in ports:
+                    if not isinstance(port, dict) or not port.get('id'):
+                        continue
+                    entry = select_fields(port, ('id', 'name', 'state', 'speed', 'duplex', 'enabled', 'mtu') + counters)
+                    entry.update(select_fields(port.get('statistics'), counters))
+                    section['ports'].append(entry)
+        except APIError as exc:
+            if not exc.unsupported:
+                section['errors'].append(str(exc))
+        if section.get('system', {}).get('mobile') is not False:
+            try:
+                modems = fetch(client, ('/modems/status', '/v1/modems/status', '/modem/status'))
+                if isinstance(modems, dict):
+                    modems = [modems]
+                if not isinstance(modems, list) or any(not isinstance(modem, dict) for modem in modems):
+                    raise APIError('Invalid modem information')
+                fields = ('id', 'name', 'state', 'data_conn_state', 'simstate', 'netstate', 'operator', 'oper', 'conntype',
+                          'ntype', 'band', 'active_sim', 'ipaddr', 'ip_address', 'rssi', 'signal', 'rsrp', 'rsrq', 'sinr', 'temperature')
+                section['modems'] = [select_fields(modem, fields) for modem in modems]
+            except APIError as exc:
+                section['errors'].append(str(exc))
+            collect_sms(client, section)
+    finally:
+        try:
+            client.logout()
+        except APIError as exc:
+            if not exc.unsupported:
+                section['errors'].append(str(exc))
+    return section
+
+
+def password_from_reference(reference):
+    """
+    Resolve a Checkmk password store reference.
+
+    Input:
+        reference: Secret reference in ID:FILE format.
+
+    Output:
+        Password stored in Checkmk, or raises a lookup error.
+
+    """
+    identifier, separator, filename = reference.partition(':/')
+    if not separator or not identifier or not filename:
+        raise ValueError('Invalid password reference')
+    from cmk.utils.password_store import lookup
+    return lookup(Path('/' + filename), identifier)
+
+
+def main(argv=None):
+    """
+    Parse special-agent parameters and write a Checkmk JSON section.
+
+    Input:
+        argv: Optional command-line arguments.
+
+    Output:
+        Exit status 0 after emitting monitoring data or an API error section.
+
+    """
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--address', required=True)
+    parser.add_argument('--user', required=True)
+    parser.add_argument('--port', type=int, default=443)
+    parser.add_argument('--timeout', type=int, default=30)
+    parser.add_argument('--no-cert-check', action='store_true')
+    credentials = parser.add_mutually_exclusive_group(required=True)
+    credentials.add_argument('--password-id')
+    credentials.add_argument('--password-stdin', action='store_true')
+    args = parser.parse_args(argv)
+    if args.timeout <= 0:
+        parser.error('Timeout must be positive')
+    try:
+        password = password_from_reference(args.password_id) if args.password_id else sys.stdin.readline().rstrip('\r\n')
+        if not isinstance(password, str) or not password:
+            raise ValueError('Empty password')
+    except (ImportError, OSError, ValueError, KeyError):
+        section = {'errors': ['Cannot read Checkmk credential']}
+    else:
+        try:
+            client = Client(args.address, args.port, args.timeout, not args.no_cert_check)
+            section = collect(client, args.user, password)
+        except APIError as exc:
+            section = {'errors': [str(exc)]}
+    print('<<<teltonika_rutos:sep(0)>>>')
+    print(json.dumps(section, allow_nan=False))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

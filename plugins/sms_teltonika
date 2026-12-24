@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+# SMS via Teltonika RutOS
+"""
+Checkmk notification using the RutOS REST API.
+"""
+import json
+import time
+from urllib.parse import urlsplit
+from sms_teltonika_common import NotificationError, main, request, required
+
+
+def api_post(url, payload, verify_tls, token=None):
+    """
+    Post JSON to RutOS and validate the response without exposing private values.
+
+    Input:
+        url: HTTPS API endpoint.
+        payload: Request fields to encode as JSON.
+        verify_tls: Whether to verify the certificate and hostname.
+        token: Optional bearer token for authenticated requests.
+
+    Output:
+        Successful response object. Raises NotificationError on failure.
+
+    """
+    headers = {'Content-Type': 'application/json'}
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    status, body = request(url, json.dumps(payload).encode(), headers, verify_tls=verify_tls)
+    action = 'SMS submission' if token else 'login'
+    try:
+        result = json.loads(body)
+    except (ValueError, RecursionError):
+        raise NotificationError(f'Invalid RutOS {action} response') from None
+    if not 200 <= status < 300 or not isinstance(result, dict) or result.get('success') is not True:
+        errors = result.get('errors') if isinstance(result, dict) else None
+        first = errors[0] if isinstance(errors, list) and errors else None
+        code = first.get('code') if isinstance(first, dict) else None
+        detail = f' (API code {code})' if type(code) is int and 0 <= code <= 9999 else ''
+        raise NotificationError(f'RutOS did not confirm {action}{detail}')
+    return result
+
+
+def send_api(base, config, recipient, message, verify_tls):
+    """
+    Open one RutOS session and submit one SMS to the configured modem.
+
+    Input:
+        base: Validated HTTPS origin.
+        config: RutOS login credentials and modem ID.
+        recipient: International phone number.
+        message: SMS text limited to 160 characters by the caller.
+        verify_tls: Whether to verify the certificate and hostname.
+
+    Output:
+        None. Attempts logout even on rejection. Raises NotificationError
+        without requesting a retry after an uncertain submission.
+
+    """
+    modem = required(config, 'modem')
+    login = api_post(base + '/api/login', {
+        'username': required(config, 'username'), 'password': config['password'],
+    }, verify_tls)
+    data = login.get('data')
+    token = data.get('token') if isinstance(data, dict) else None
+    if not isinstance(token, str) or not token.isascii() or not token.isprintable() or not token.strip():
+        raise NotificationError('RutOS login returned no valid session token')
+    try:
+        api_post(base + '/api/messages/actions/send', {'data': {
+            'number': '+' + recipient.lstrip('+'), 'message': message, 'modem': modem,
+        }}, verify_tls, token)
+    except NotificationError as exc:
+        if exc.code == 1:
+            raise NotificationError('RutOS SMS submission uncertain. Check gateway logs before resending.') from None
+        raise
+    finally:
+        try:
+            request(base + '/api/logout', b'', {'Authorization': f'Bearer {token}'}, verify_tls=verify_tls)
+        except NotificationError:
+            print('RutOS logout failed')
+
+
+def send(config, recipient, message):
+    """
+    Submit an SMS using the RutOS REST API.
+
+    Input:
+        config: RutOS credentials, modem ID and TLS verification settings.
+        recipient: Recipient phone number in international format.
+        message: SMS text generated from the Checkmk notification.
+
+    Output:
+        None. Logs timing and outcome and raises NotificationError on failure.
+
+    """
+    base = required(config, 'url').rstrip('/')
+    parts = urlsplit(base)
+    if (parts.scheme != 'https' or not parts.hostname or parts.username or parts.password
+            or parts.path or parts.query or parts.fragment):
+        raise NotificationError('Teltonika URL must be an HTTPS origin')
+    tls = config.get('tls', 'verify').strip().lower()
+    if tls not in ('verify', 'skip'):
+        raise NotificationError('Invalid TLS verification setting')
+    required(config, 'password')
+    message = message[:160]
+    start = time.monotonic()
+    outcome = 'failed'
+    try:
+        send_api(base, config, recipient, message, tls == 'verify')
+        outcome = 'accepted'
+    finally:
+        elapsed = time.monotonic() - start
+        print(f'Teltonika gateway request {outcome} in {elapsed:.3f} s')
+
+
+if __name__ == '__main__':
+    main(send, 'sms_teltonika')
