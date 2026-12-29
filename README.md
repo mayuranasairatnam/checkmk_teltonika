@@ -1,12 +1,17 @@
 # API-based Checkmk Plugins for Teltonika RutOS Monitoring and SMS Notifications
 
-[<img src="docs/assets/octicons/download-16.svg" width="16" height="16" alt=""> Download MKPs](https://github.com/mayuranasairatnam/checkmk_teltonika/releases/latest) · [<img src="docs/assets/octicons/book-16.svg" width="16" height="16" alt=""> Installation](#installation)
+[<img src="docs/assets/octicons/download-16.svg" width="16" height="16" alt=""> Download MKPs](https://github.com/mayuranasairatnam/checkmk_teltonika/releases) · [<img src="docs/assets/octicons/book-16.svg" width="16" height="16" alt=""> Installation](#installation)
 
 [<img src="docs/assets/octicons/bug-16.svg" width="16" height="16" alt=""> Report a Bug](https://github.com/mayuranasairatnam/checkmk_teltonika/issues/new?title=Bug%3A%20) · [<img src="docs/assets/octicons/light-bulb-16.svg" width="16" height="16" alt=""> Request a Feature](https://github.com/mayuranasairatnam/checkmk_teltonika/issues/new?title=Feature%3A%20) · [<img src="docs/assets/octicons/git-pull-request-16.svg" width="16" height="16" alt=""> Contribute](CONTRIBUTING.md)
 
 ---
 
-Author: **Mayuran Asairatnam** · Packages: **checkmk_teltonika** and **notification_teltonika** · Version: **1.0.0**
+Author: **Mayuran Asairatnam** · [Monitoring: **1.0.1**](https://github.com/mayuranasairatnam/checkmk_teltonika/releases/download/checkmk_teltonika-v1.0.1/checkmk_teltonika-1.0.1.mkp) · [Notification: **1.0.0**](https://github.com/mayuranasairatnam/checkmk_teltonika/releases/download/notification_teltonika-v1.0.0/notification_teltonika-1.0.0.mkp)
+
+Monitor Teltonika RutOS devices with a native Checkmk special agent.
+The agent runs on the Checkmk server and queries the RutOS Web API over HTTPS.
+
+## Monitoring scope
 
 Install either package independently or use both on the same Checkmk site.
 
@@ -14,8 +19,6 @@ Install either package independently or use both on the same Checkmk site.
 | --- | --- |
 | `checkmk_teltonika` | Monitor devices, interfaces, modems and SMS statistics through the RutOS Web API. |
 | `notification_teltonika` | Send Checkmk host and service alerts through a RutOS SMS gateway. |
-
-## Monitoring scope
 
 For SMS-only devices, set **Teltonika modem connection** to **SMS gateway** in Setup. The default **Mobile data** mode also checks the data session. See [modem connection modes](docs/monitoring.md#modem-connection-mode).
 
@@ -40,7 +43,7 @@ For SMS-only devices, set **Teltonika modem connection** to **SMS gateway** in S
 
 Mobile signal services support configurable thresholds and graphs. Host labels identify the vendor, product, deployment, model and firmware version.
 
-## SMS notifications
+### SMS notifications
 
 | Notification | Behavior |
 | --- | --- |
@@ -76,7 +79,7 @@ See [installation](docs/installation.md) for CLI commands, TLS settings and test
 - **Compatibility:** Monitoring requires the RutOS Web API. Endpoint availability depends on firmware and device model. SMS notifications require `POST /api/messages/actions/send`.
 - **Validation:** Monitoring was verified on the TRB500 firmware listed below. In a live Checkmk test, the RutOS REST API accepted an SMS notification. Gateway acceptance confirms submission only.
 
-## Reference environment
+## Tested environments
 
 | Component | Reference versions |
 | --- | --- |

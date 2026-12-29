@@ -47,7 +47,8 @@ class PackageTests(unittest.TestCase):
             root = Path(directory)
             shutil.copyfile(ROOT / 'build_mkp.py', root / 'build_mkp.py')
             expected = json.loads(Path(__file__).with_name('expected_package.json').read_text())
-            version = runpy.run_path(str(ROOT / 'build_mkp.py'))['VERSION']
+            builder = runpy.run_path(str(ROOT / 'build_mkp.py'))
+            versions = {builder[k]: builder[k + '_VERSION'] for k in ('MONITORING', 'NOTIFICATION')}
             for name in ('cmk_addons_plugins', 'plugins', 'LICENSE'):
                 source = ROOT / name
                 if source.exists():
@@ -55,10 +56,11 @@ class PackageTests(unittest.TestCase):
             command = [sys.executable, '-B', 'build_mkp.py']
             subprocess.run(command, cwd=root, check=True, stdout=subprocess.PIPE)
             first = {path.name: path.read_bytes() for path in root.glob('*.mkp')}
-            self.assertCountEqual(first, [f"{spec['name']}-{version}.mkp" for spec in expected])
+            self.assertCountEqual(first, [f"{name}-{v}.mkp" for name, v in versions.items()])
             subprocess.run(command, cwd=root, check=True, stdout=subprocess.PIPE)
             installed = set()
             for spec in expected:
+                version = versions[spec["name"]]
                 package = root / f"{spec['name']}-{version}.mkp"
                 self.assertEqual(first[package.name], package.read_bytes())
                 self.verify_package(package, spec, version)
@@ -74,7 +76,7 @@ class PackageTests(unittest.TestCase):
         Input:
             package: Archive path.
             expected: Expected metadata, files and executable paths.
-            version: Shared release version.
+            version: Expected package version.
 
         Output:
             None. Checks metadata, file contents, license and permissions.

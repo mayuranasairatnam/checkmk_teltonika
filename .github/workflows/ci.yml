@@ -13,8 +13,6 @@ permissions:
 
 jobs:
   test:
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,25 +34,19 @@ jobs:
           ignore: [".git/", ".venv/", ".ansible/", "dist/"]}' .
       - name: Run offline tests
         run: python3 -B -m unittest discover -s tests -v
-      - name: Validate README and builder versions
-        id: version
+      - name: Validate versions and build both MKPs
         run: |
-          version=$(python3 -B .github/scripts/release_version.py)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Build both MKPs
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
+          python3 -B .github/scripts/release_version.py > packages.txt
           python3 -B build_mkp.py
-          test -s "checkmk_teltonika-$VERSION.mkp"
-          test -s "notification_teltonika-$VERSION.mkp"
-      - name: Upload validated MKPs
-        uses: actions/upload-artifact@v4
+          mkdir dist
+          while read -r package; do
+            test -s "$package"
+            cp "$package" dist/
+          done < packages.txt
+      - uses: actions/upload-artifact@v4
         with:
           name: teltonika-mkps
-          path: |
-            checkmk_teltonika-${{ steps.version.outputs.version }}.mkp
-            notification_teltonika-${{ steps.version.outputs.version }}.mkp
+          path: dist/*.mkp
           if-no-files-found: error
 
   release:
@@ -73,30 +65,23 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: teltonika-mkps
-      - name: Publish Git tag and release with both MKPs
+          path: dist
+      - name: Publish new package versions
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.test.outputs.version }}
         shell: bash
         run: |
-          tag="v$VERSION"
-          packages=(
-            "checkmk_teltonika-$VERSION.mkp"
-            "notification_teltonika-$VERSION.mkp"
-          )
-          for package in "${packages[@]}"; do
-            test -s "$package"
-          done
-          if git show-ref --verify --quiet "refs/tags/$tag"; then
-            target=$(git rev-parse "refs/tags/$tag^{commit}")
-            if [[ "$target" != "$GITHUB_SHA" ]]; then
-              echo "::error::$tag belongs to another commit ($target)"
-              exit 1
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft == false) | .assets[].name' > assets.txt
+          for file in dist/*.mkp; do
+            test -s "$file"
+            package=${file##*/}
+            if grep -Fxq "$package" assets.txt; then
+              echo "Already published $package"
+              continue
             fi
-          fi
-          if gh release view "$tag" > /dev/null 2>&1; then
-            gh release upload "$tag" "${packages[@]}" --clobber
-          else
-            gh release create "$tag" "${packages[@]}" \
-              --target "$GITHUB_SHA" --title "$tag" --generate-notes
-          fi
+            tag=${package/-/-v}
+            tag=${tag%.mkp}
+            gh release create "$tag" "$file" --target "$GITHUB_SHA" \
+              --title "$tag" --notes ""
+          done

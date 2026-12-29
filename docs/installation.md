@@ -1,20 +1,22 @@
 # Installation and configuration
 
+[← README](../README.md) · [Authentication](authentication.md) · [Monitoring](monitoring.md) · [Development](development.md)
+
 ## Requirements
 
 - Checkmk 2.4 or 2.5 and a Teltonika RutOS device reachable over HTTPS from the Checkmk site.
 - For monitoring, use a firmware version that provides the RutOS Web API and a dedicated read-only account.
 - For SMS notification, prepare an authorized test recipient and a RutOS account with SMS send permission.
 
-## Install the packages
+## Install the package
 
 Use **Setup → Maintenance → Extension packages** or run the relevant commands as the Checkmk site user. Neither package requires the other.
 
 ### RutOS monitoring
 
 ```sh
-mkp add checkmk_teltonika-1.0.0.mkp
-mkp enable checkmk_teltonika 1.0.0
+mkp add checkmk_teltonika-1.0.1.mkp
+mkp enable checkmk_teltonika 1.0.1
 ```
 
 ### SMS notifications
@@ -63,7 +65,11 @@ Check for overlapping SMS rules to avoid duplicate messages. Test delivery with 
 
 Send a test notification to an authorized recipient and inspect
 `~/var/log/notify.log`. The REST API confirms submission with `success: true`.
-Verify delivery on the recipient's phone. Check [submission diagnostics](authentication.md#error-handling-and-password-protection) before retrying a failed request.
+Verify delivery on the recipient's phone. Check [submission diagnostics](authentication.md#error-handling-and-credential-protection) before retrying a failed request.
+
+## Existing rules and services
+
+After an upgrade, check the modem connection mode and the modem IDs used in signal rules. Review existing SMS notification rules for overlapping conditions before enabling a new rule.
 
 ## TLS certificate verification
 

@@ -1,5 +1,7 @@
 # Development, tests and releases
 
+[← README](../README.md) · [Installation](installation.md) · [Authentication](authentication.md) · [Monitoring](monitoring.md)
+
 ## Source layout, tests and reproducible package build
 
 | Path | Contents |
@@ -24,8 +26,8 @@ python3 -B build_mkp.py
 ```
 
 The tests use simulated API and gateway responses without sending SMS messages.
-The build creates `checkmk_teltonika-1.0.0.mkp` and `notification_teltonika-1.0.0.mkp`. Use
-`--version MAJOR.MINOR.PATCH` to select a shared version for both packages.
+The build creates `checkmk_teltonika-1.0.1.mkp` and `notification_teltonika-1.0.0.mkp`. Use
+`--version MAJOR.MINOR.PATCH` to override both versions or add `--notification-version` to override SMS separately.
 
 The package test compares both MKPs with `tests/expected_package.json`.
 When adding, renaming or removing packaged files, review the file list and
@@ -34,6 +36,15 @@ update the expected paths and executables in the same change.
 The package tests build both archives twice, compare their bytes and verify
 that the installation paths are disjoint. Each package includes its own license.
 
+## Check the installed package
+
+For the monitoring package, follow the checks below. For SMS delivery, use the [notification test](installation.md#discover-and-check-services).
+
+As the Checkmk site user, replace `HOST` with the configured host name.
+Use `cmk -D HOST` to check the data source and `cmk -d HOST` to inspect the agent output.
+After service discovery, run `cmk -nv HOST` and compare the results with the
+[monitoring guide](monitoring.md). Keep the agent output private.
+
 ## CI and releases
 
 `.github/workflows/ci.yml` runs on pull requests and pushes to `main`.
@@ -41,11 +52,11 @@ Changes limited to Markdown files (`**/*.md`) and documentation paths
 (`**/docs/**`) skip the workflow. CI runs lint checks and offline tests,
 builds both MKPs and uploads them together as an artifact.
 
-CI checks that the README and builder declare the same release version.
-Both MKPs must exist and contain data. After a successful push build on
-`main`, the release job downloads that exact artifact and publishes both
-files under one version tag. A rerun can replace assets for the same commit.
-If the tag already points to a different commit, publication stops.
+Update only the changed package’s version in the README and build_mkp.py.
+Update its download link to use the new package tag and filename.
+CI verifies both versions and publishes each new MKP under its own
+`<package>-v<version>` tag on main. CI skips existing assets. The published monitoring 1.0.0
+predates the Perf-O-Meters in the current source tree.
 
 ## Lint checks
 

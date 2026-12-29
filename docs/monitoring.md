@@ -7,6 +7,10 @@
 The `notification_teltonika` package provides **SMS via Teltonika RutOS**. It forwards Checkmk notifications to a Teltonika
 SMS gateway over HTTPS. It runs when a notification rule matches an event.
 
+## Host labels
+
+Host labels are `cmk/vendor:teltonika`, `teltonika/product:rutos`, `teltonika/deployment:hardware`, and the available `teltonika/model` and `teltonika/version` values.
+
 ## Monitoring scope and services
 
 The `checkmk_teltonika` package provides the **Teltonika RutOS** special agent. It collects device data directly over HTTPS.
@@ -49,10 +53,13 @@ Interface discovery includes logical interfaces that are up, excluding loopback,
 
 SMS services are discovered when the corresponding endpoint supplies usable data. SMS counts describe stored messages and available log entries. The agent reads the system log first and uses the event log when no send outcomes are available. The check displays the selected source. Log rotation and firmware logging behavior affect the statistics; successful sends are gateway events. Storage utilization is derived from occupied and free slots, and full storage reports CRIT. Raw SMS contents, telephone numbers and log entries are discarded by the special agent.
 
-Host labels are `cmk/vendor:teltonika`, `teltonika/product:rutos`, `teltonika/deployment:hardware`, and the available `teltonika/model` and `teltonika/version` values.
-
 The SMS method uses existing host and service events. Check the rule conditions and recipient selection to determine
 which events generate an SMS. Each recipient needs a **Pager** number.
+
+### Gateway diagnostics and delivery
+
+The notification logs elapsed seconds and the request outcome. Diagnostics
+omit the recipient, credentials, message and response body. The REST API confirms submission with `success: true`. Verify delivery on the recipient's phone.
 
 ## Rules and defaults
 
@@ -70,11 +77,6 @@ Alert thresholds belong to the source checks. The SMS method has no WARN or
 CRIT levels of its own. TLS verification is enabled by default. The script
 uses a 20-second request timeout and submits up to 160 characters per message.
 
-## Gateway diagnostics and delivery
-
-The notification logs elapsed seconds and the request outcome. Diagnostics
-omit the recipient, credentials, message and response body. The REST API confirms submission with `success: true`. Verify delivery on the recipient's phone.
-
 ## Metric units
 
 The monitoring checks emit uptime in seconds, utilization in percent, RSSI and RSRP in dBm, RSRQ and SINR in dB, and modem temperature in °C. The notification method's process exit codes describe
@@ -91,6 +93,13 @@ submission to the gateway.
 The monitoring package includes graphs for memory utilization, available interface uptime, mobile signal, SMS storage and logged SMS statistics. SMS delivery remains an event-based notification. Use the
 source service's graphs to investigate the event and the notification log
 to check whether Checkmk submitted an SMS.
+
+## Perf-O-Meters
+
+Service views include Perf-O-Meters for RAM and flash usage, SMS storage and counters, modem temperature and signal quality, interface traffic, uptime and speed.
+Checkmk selects a matching display from the metrics reported by each service.
+The focus range controls the scale and does not change alert thresholds.
+Traffic displays show received bits per second on the left and transmitted bits per second on the right.
 
 ## Troubleshooting
 

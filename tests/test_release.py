@@ -56,7 +56,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_version_selection(self):
         """
-        Verify that both packages use the version documented in the README.
+        Verify that each package uses its version documented in the README.
 
         Input:
             None.
@@ -65,15 +65,18 @@ class ReleaseTests(unittest.TestCase):
             None. Checks the actual version and rejects missing or inconsistent metadata.
 
         """
-        self.assertEqual(release.release_version(), builder.VERSION)
-        for text in ('', 'Version: **1.0**', f'Version: **{builder.VERSION}0**'):
+        self.assertEqual(release.release_version(), {
+            builder.MONITORING: builder.MONITORING_VERSION,
+            builder.NOTIFICATION: builder.NOTIFICATION_VERSION,
+        })
+        for text in ('', 'Version: **1.0**', f'Monitoring: **{builder.MONITORING_VERSION}** · Notification: **0.0.0**'):
             with self.subTest(text=text), patch.object(Path, 'read_text', return_value=text):
                 with self.assertRaises(ValueError):
                     release.release_version()
 
     def test_release_version_matches_filename_and_metadata(self):
         """
-        Build twice with an explicit release version and compare both manifests.
+        Build twice with independent release versions and compare both manifests.
 
         Input:
             None.
@@ -90,18 +93,18 @@ class ReleaseTests(unittest.TestCase):
                 if source.exists():
                     (root / name).symlink_to(source, target_is_directory=source.is_dir())
             with patch.object(builder, 'ROOT', root), redirect_stdout(io.StringIO()):
-                paths = builder.build('1.2.3')
+                paths = builder.build('1.2.3', '2.0.0')
                 self.assertEqual(len(paths), len(expected))
                 first = [path.read_bytes() for path in paths]
-                for path, spec in zip(paths, expected):
-                    self.assertEqual(path.name, f"{spec['name']}-1.2.3.mkp")
+                for path, spec, version in zip(paths, expected, ('1.2.3', '2.0.0')):
+                    self.assertEqual(path.name, f"{spec['name']}-{version}.mkp")
                     with tarfile.open(path) as archive:
                         metadata = json.load(archive.extractfile('info.json'))
                         self.assertEqual(ast.literal_eval(archive.extractfile('info').read().decode()), metadata)
-                    self.assertEqual(metadata['version'], '1.2.3')
+                    self.assertEqual(metadata['version'], version)
                     self.assertEqual(metadata['name'], spec['name'])
                     self.assertEqual(metadata['author'], 'Mayuran Asairatnam')
-                self.assertEqual([p.read_bytes() for p in builder.build('1.2.3')], first)
+                self.assertEqual([p.read_bytes() for p in builder.build('1.2.3', '2.0.0')], first)
 
     def test_invalid_versions_are_rejected(self):
         """

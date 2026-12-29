@@ -43,13 +43,13 @@ The special agent uses the following RutOS Web API requests. The session token i
 
 The agent also tries versioned status paths when an endpoint is unsupported and the older `/api/modem/status` path for modem data. See the [RutOS Web API documentation](https://developers.teltonika-networks.com/). Firmware-specific API availability must be confirmed on the target device.
 
-## SMS submission
+### SMS submission
 
 The notification plugin logs in with `POST /api/login` and uses the returned bearer token for `POST /api/messages/actions/send`. The JSON object under `data` contains `number`, `message` and `modem`. Use the modem's `id` from `GET /api/modems/status`. The plugin attempts `POST /api/logout` after submission, even on rejection.
 
 The plugin limits each message to 160 characters.
 
-## Error handling and password protection
+## Error handling and credential protection
 
 Use the Checkmk password store for monitoring and notification credentials. The plugin omits the recipient, SMS text, credentials and response body from diagnostics. A numeric API error code may appear in the log.
 

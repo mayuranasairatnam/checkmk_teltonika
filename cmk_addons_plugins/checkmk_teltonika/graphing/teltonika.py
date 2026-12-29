@@ -4,6 +4,7 @@ Graphing definitions for RutOS memory, interfaces, cellular signal and SMS.
 
 from cmk.graphing.v1 import Title
 from cmk.graphing.v1.graphs import Graph
+from cmk.graphing.v1.perfometers import Bidirectional, Closed, FocusRange, Open, Perfometer
 from cmk.graphing.v1.metrics import Color, DecimalNotation, Metric, TimeNotation, Unit
 
 
@@ -52,3 +53,53 @@ metric_teltonika_ram_buffered = Metric(name='teltonika_ram_buffered', title=Titl
     unit=Unit(DecimalNotation('%')), color=Color.PURPLE)
 metric_teltonika_flash_used = Metric(name='teltonika_flash_used', title=Title('Flash used'),
     unit=Unit(DecimalNotation('%')), color=Color.ORANGE)
+
+perfometer_teltonika_ram_used = Perfometer(
+    name="teltonika_ram_used", focus_range=FocusRange(Closed(0), Closed(100)), segments=["teltonika_ram_used"],
+)
+perfometer_teltonika_ram_buffered = Perfometer(
+    name="teltonika_ram_buffered", focus_range=FocusRange(Closed(0), Closed(100)), segments=["teltonika_ram_buffered"],
+)
+perfometer_teltonika_flash_used = Perfometer(
+    name="teltonika_flash_used", focus_range=FocusRange(Closed(0), Closed(100)), segments=["teltonika_flash_used"],
+)
+perfometer_teltonika_sms_storage_usage = Perfometer(
+    name="teltonika_sms_storage_usage", focus_range=FocusRange(Closed(0), Closed(100)), segments=["teltonika_sms_storage_usage"],
+)
+perfometer_teltonika_sms_stored = Perfometer(
+    name="teltonika_sms_stored", focus_range=FocusRange(Closed(0), Open(100)), segments=["teltonika_sms_stored"],
+)
+perfometer_teltonika_sms_sent = Perfometer(
+    name="teltonika_sms_sent", focus_range=FocusRange(Closed(0), Open(100)), segments=["teltonika_sms_sent"],
+)
+perfometer_teltonika_sms_failed = Perfometer(
+    name="teltonika_sms_failed", focus_range=FocusRange(Closed(0), Open(100)), segments=["teltonika_sms_failed"],
+)
+perfometer_teltonika_modem_temperature = Perfometer(
+    name="teltonika_modem_temperature", focus_range=FocusRange(Open(0), Open(100)), segments=["teltonika_modem_temperature"],
+)
+perfometer_teltonika_rssi = Perfometer(
+    name="teltonika_rssi", focus_range=FocusRange(Open(-140), Open(-30)), segments=["teltonika_rssi"],
+)
+perfometer_teltonika_rsrp = Perfometer(
+    name="teltonika_rsrp", focus_range=FocusRange(Open(-140), Open(-30)), segments=["teltonika_rsrp"],
+)
+perfometer_teltonika_rsrq = Perfometer(
+    name="teltonika_rsrq", focus_range=FocusRange(Open(-30), Open(40)), segments=["teltonika_rsrq"],
+)
+perfometer_teltonika_sinr = Perfometer(
+    name="teltonika_sinr", focus_range=FocusRange(Open(-30), Open(40)), segments=["teltonika_sinr"],
+)
+perfometer_teltonika_traffic = Bidirectional(
+    name="teltonika_traffic",
+    left=Perfometer(name="teltonika_rx", focus_range=FocusRange(Closed(0), Open(1000000)),
+                    segments=["if_in_bps"]),
+    right=Perfometer(name="teltonika_tx", focus_range=FocusRange(Closed(0), Open(1000000)),
+                     segments=["if_out_bps"]),
+)
+perfometer_teltonika_interface_uptime = Perfometer(
+    name="teltonika_interface_uptime", focus_range=FocusRange(Closed(0), Open(3600)), segments=["teltonika_interface_uptime"],
+)
+perfometer_teltonika_interface_speed = Perfometer(
+    name="teltonika_interface_speed", focus_range=FocusRange(Closed(0), Open(1000000)), segments=["teltonika_interface_speed"],
+)
